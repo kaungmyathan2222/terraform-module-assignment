@@ -1,0 +1,16 @@
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
+crash.*.log
+override.tf
+override_*.tf
+tfplan
+*.tfplan
+
+# the lock file is committed on purpose — this is a root module
+
+# macos
+.DS_Store
