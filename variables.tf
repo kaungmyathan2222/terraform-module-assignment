@@ -10,12 +10,6 @@ variable "dns_record_name" {
   default     = "banking"
 }
 
-variable "instance_profile_name" {
-  description = "Pre-existing instance profile with AmazonSSMManagedInstanceCore, attached to all three instances."
-  type        = string
-  default     = "instanceRole"
-}
-
 variable "instance_type" {
   type    = string
   default = "t3.micro"

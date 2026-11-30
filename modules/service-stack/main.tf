@@ -4,12 +4,9 @@ locals {
 
   tags = merge(var.tags, { Project = local.service })
 
-  # Security group rule keys cannot contain dots or slashes.
   cidr_key = { for c in var.alb_ingress_cidrs : c => replace(replace(c, ".", "_"), "/", "_") }
 
-  # Kept on one line: an empty conditional in a multi-line `docker run` would
-  # break the backslash continuation for the last service in the chain.
-  upstream_env = var.upstream_url == "" ? "" : "-e UPSTREAM_URIS=\"${var.upstream_url}\""
+  upstream_env = var.upstream_url == "" ? "" : "UPSTREAM_URIS=${var.upstream_url}"
 }
 
 module "vpc" {
@@ -30,10 +27,6 @@ module "vpc" {
   tags = local.tags
 }
 
-# ---------------------------------------------------------------- security groups
-# The ALB reaches the instance by CIDR, not by SG reference, so these two module
-# calls do not form a cycle.
-
 module "alb_sg" {
   source  = "terraform-aws-modules/security-group/aws"
   version = "6.0.0"
@@ -50,7 +43,7 @@ module "alb_sg" {
       description = "HTTP to ${local.service} ALB"
       cidr_ipv4   = c
     } },
-    { for c in(var.certificate_arn == null ? [] : var.alb_ingress_cidrs) : "https_from_${local.cidr_key[c]}" => {
+    { for c in(var.enable_https ? var.alb_ingress_cidrs : []) : "https_from_${local.cidr_key[c]}" => {
       from_port   = 443
       to_port     = 443
       ip_protocol = "tcp"
@@ -90,7 +83,6 @@ module "ec2_sg" {
     }
   }
 
-  # Last service in the chain has no downstream, so it just gets allow-all out.
   egress_rules = length(var.app_egress_cidrs) == 0 ? {
     all_outbound = {
       ip_protocol = "-1"
@@ -126,17 +118,13 @@ module "ec2_sg" {
   tags = merge(local.tags, { Name = "${var.name}-ec2-sg" })
 }
 
-# ---------------------------------------------------------------- instance
-# Private, no key pair, no inbound :22 — reached through SSM Session Manager
-# using the instance profile passed in.
-
 module "ec2" {
   source  = "terraform-aws-modules/ec2-instance/aws"
   version = "6.4.1"
 
   name = "${var.name}-ec2"
 
-  ami_ssm_parameter    = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+  ami                  = var.ami
   instance_type        = var.instance_type
   iam_instance_profile = var.instance_profile_name
 
@@ -156,18 +144,18 @@ module "ec2" {
     #!/bin/bash
     set -eux
 
-    dnf install -y docker
-    systemctl enable --now docker
+    cat > /etc/${var.name}-service.env <<'ENV'
+    LISTEN_ADDR=0.0.0.0:${var.app_port}
+    ${local.upstream_env}
+    ENV
 
-    docker pull ${var.container_image}
-
-    docker run -d --name ${var.name}-service --restart unless-stopped -p ${var.app_port}:${var.app_port} -e LISTEN_ADDR=0.0.0.0:${var.app_port} ${local.upstream_env} -e MESSAGE="${local.service} Service" -e NAME="${local.service}" -e SERVER_TYPE="http" ${var.container_image}
+    systemctl restart ${var.name}-service
   EOF
+
+  user_data_replace_on_change = true
 
   tags = merge(local.tags, { Name = "${var.name}-ec2" })
 }
-
-# ---------------------------------------------------------------- load balancer
 
 module "alb" {
   source  = "terraform-aws-modules/alb/aws"
@@ -206,8 +194,6 @@ module "alb" {
     }
   }
 
-  # A plain `cond ? {...} : {...}` will not type-check here: the two listener
-  # shapes have different attributes. Filtering each map keeps them apart.
   listeners = merge(
     { for k, v in {
       http = {
@@ -215,7 +201,7 @@ module "alb" {
         protocol = "HTTP"
         forward  = { target_group_key = "app" }
       }
-    } : k => v if var.certificate_arn == null },
+    } : k => v if !var.enable_https },
     { for k, v in {
       https = {
         port            = 443
@@ -232,12 +218,10 @@ module "alb" {
           status_code = "HTTP_301"
         }
       }
-    } : k => v if var.certificate_arn != null },
+    } : k => v if var.enable_https },
   )
 
-  # Created here, not in the route53 module: the cert needs the zone, and the
-  # record needs this alb, so routing it through route53 would be a cycle.
-  route53_records = var.route53_zone_id == null ? {} : {
+  route53_records = var.record_fqdn == null ? {} : {
     A = {
       zone_id = var.route53_zone_id
       name    = var.record_fqdn

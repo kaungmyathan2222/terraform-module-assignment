@@ -57,22 +57,38 @@ variable "upstream_url" {
   default     = ""
 }
 
+variable "enable_https" {
+  description = "443 listener plus an 80 -> 443 redirect, and the matching ALB ingress. Static, so it can gate map keys."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.enable_https || var.certificate_arn != null
+    error_message = "enable_https needs certificate_arn for the 443 listener."
+  }
+}
+
 variable "certificate_arn" {
-  description = "ACM certificate. Set it for a 443 listener plus an 80 -> 443 redirect; null leaves a plain 80 listener."
+  description = "ACM certificate for the 443 listener. Required when enable_https is set; may be an apply-time value."
   type        = string
   default     = null
 }
 
 variable "route53_zone_id" {
-  description = "Zone to create the ALB alias record in. null creates no record."
+  description = "Zone to create the ALB alias record in. Only used when record_fqdn is set; may be an apply-time value."
   type        = string
   default     = null
 }
 
 variable "record_fqdn" {
-  description = "Name of the ALB alias record, e.g. banking.geo-lab.xyz."
+  description = "Alias record name for this ALB, e.g. banking.geo-lab.xyz or account.geo-lab.xyz. null creates no record. Internal ALBs get one too: the record is public but resolves to private IPs, so upstreams can use a stable name."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.record_fqdn == null || var.route53_zone_id != null
+    error_message = "record_fqdn needs route53_zone_id to say which zone the record goes in."
+  }
 }
 
 variable "instance_profile_name" {
@@ -86,9 +102,9 @@ variable "instance_type" {
   default = "t3.micro"
 }
 
-variable "container_image" {
-  type    = string
-  default = "nicholasjackson/fake-service:v0.23.1"
+variable "ami" {
+  description = "Service AMI built by ../../packer-demo. Its systemd unit must be named <name>-service and read /etc/<name>-service.env."
+  type        = string
 }
 
 variable "tags" {
